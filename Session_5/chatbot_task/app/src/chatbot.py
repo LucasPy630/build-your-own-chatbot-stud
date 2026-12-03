@@ -1,6 +1,7 @@
 
 
 import chromadb
+from operator import itemgetter
 from chromadb.config import DEFAULT_TENANT, DEFAULT_DATABASE, Settings
 from langchain_core.documents.base import Document
 from langchain_core.prompts import ChatPromptTemplate
@@ -75,12 +76,13 @@ class CustomChatBot:
             self._index_data_to_vector_db()
 
         # Task: Initialize the document retriever
-        self.retriever = self.vector_db.as_retriever()
+        self.retriever = self.vector_db.as_retriever(search_kwargs={"k": 2})
 
         # Task: Initialize the large language model (LLM) from Ollama
         self.llm = ChatOllama(
             model=MODEL_NAME,
-            base_url=f"http://{OLLAMA_HOST_NAME}:11434"
+            base_url=f"http://{OLLAMA_HOST_NAME}:11434",
+            num_ctx=8192
         )
 
         # Set up the retrieval-augmented generation (RAG) pipeline
@@ -156,17 +158,31 @@ class CustomChatBot:
         logger.info(f"Finished building vector database with {self.client.get_collection(COLLECTION_NAME).count()}")
 
     def _initialize_qa_rag_chain(self) -> Runnable:
+        logger.info("Initialize rag chain.")
+
+        prompt_template = """Du bist ein hilfreicher Assistent. Beantworte die Frage basierend auf dem folgenden Kontext und dem bisherigen Gesprächsverlauf.
+
+        Kontext aus dem Dokument:
+        {context}
+
+        Bisheriger Gesprächsverlauf:
+        {chat_history}
+
+        Aktuelle Frage: {question}
         """
-        Set up the retrieval-augmented generation (RAG) pipeline for answering questions.
-        
-        The pipeline consists of:
-        - Retrieving relevant documents from ChromaDB.
-        - Formatting the retrieved documents for input into the language model (LLM).
-        - Using the LLM to generate concise answers.
-        
-        Returns:
-            dict: The RAG pipeline configuration.
-        """
+
+        rag_prompt = ChatPromptTemplate.from_template(prompt_template)
+
+        return (
+        {
+            "context": itemgetter("question") | self.retriever | self._format_docs,
+            "question": itemgetter("question"),
+            "chat_history": itemgetter("chat_history"),
+        }
+        | rag_prompt
+        | self.llm
+        | StrOutputParser()
+        )
         logger.info("Initialize rag chain.")
 
         # Task: Define prompt
@@ -198,7 +214,19 @@ class CustomChatBot:
         """
         return "\n\n".join(doc.page_content for doc in docs)
         
-    async def astream(self, question: str):
+    async def astream(self, question: str, chat_history: str = ""):
+        logger.info("Streaming RAG chain response.")
+        logger.info(f"Chat history passed to chain:\n{chat_history}")
+        try:
+            chain_input = {"question": question, "chat_history": chat_history}
+            async for event in self.qa_rag_chain.astream_events(chain_input, version="v2"):
+                if event["event"] == "on_chat_model_stream":
+                    chunk = event["data"]["chunk"].content  # type: ignore
+                    if chunk:
+                        yield chunk
+        except Exception as e:
+            logger.error(f"Error in stream_answer: {e}", exc_info=True)
+            raise
         """
         Handle a user query asynchronously by running the question through the RAG pipeline and stream the answer.
 
