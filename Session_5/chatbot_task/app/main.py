@@ -7,7 +7,7 @@ from dataclasses import dataclass
 class ChatMessage:
     role: str
     content: str
-    sources: list = None
+    sources: list | None = None
 from src.chatbot import CustomChatBot
 import os
 
@@ -62,8 +62,15 @@ if user_query := st.chat_input(placeholder="Ask me anything!"):
     async def handle_user_query(user_query):
         container = st.empty()
         answer = ""
+
+        # letzte 6 Nachrichten vor der aktuellen Frage als Verlauf formatieren
+        history_messages = st.session_state.messages[:-1][-6:]
+        chat_history = "\n".join(
+            f"{msg.role}: {msg.content}" for msg in history_messages
+        )
+
         try:
-            async for chunk in st.session_state["bot"].astream(user_query):
+            async for chunk in st.session_state["bot"].astream(user_query, chat_history=chat_history):
                 if chunk:
                     answer+=chunk
                     container.markdown(answer)
@@ -72,25 +79,25 @@ if user_query := st.chat_input(placeholder="Ask me anything!"):
             container.error("An error occurred while processing your request.")
 
         # Store assistant response in session state
-    if answer:
-        logger.info(f"Write assistant message in session state {user_query}")
+        if answer:
+            logger.info(f"Write assistant message in session state {user_query}")
         
-        # Quellen aus der Datenbank abrufen
-        retrieved_sources = []
-        try:
-            retrieved_sources = st.session_state["bot"].vector_db.similarity_search(user_query, k=3)
-        except Exception as e:
-            logger.warning(f"Could not fetch sources: {e}")
+            # Quellen aus der Datenbank abrufen
+            retrieved_sources = []
+            try:
+                retrieved_sources = st.session_state["bot"].vector_db.similarity_search(user_query, k=3)
+            except Exception as e:
+                logger.warning(f"Could not fetch sources: {e}")
 
-        # Nachricht inkl. Quellen im Verlauf speichern
-        st.session_state.messages.append(ChatMessage(role="assistant", content=answer, sources=retrieved_sources))
+            # Nachricht inkl. Quellen im Verlauf speichern
+            st.session_state.messages.append(ChatMessage(role="assistant", content=answer, sources=retrieved_sources))
         
-        # Quellen sofort unter der aktuellen Antwort anzeigen
-        if retrieved_sources:
-            with st.expander("📄 Verwendete Quellen anzeigen"):
-                for i, source in enumerate(retrieved_sources):
-                    content = source.page_content if hasattr(source, "page_content") else str(source)
-                    st.info(f"**Quelle {i+1}:**\n\n{content}")
+            # Quellen sofort unter der aktuellen Antwort anzeigen
+            if retrieved_sources:
+                with st.expander("📄 Verwendete Quellen anzeigen"):
+                    for i, source in enumerate(retrieved_sources):
+                        content = source.page_content if hasattr(source, "page_content") else str(source)
+                        st.info(f"**Quelle {i+1}:**\n\n{content}")
                     
     with st.chat_message("assistant"):
         with st.spinner("Searching for information in your documents and generation response..."):
